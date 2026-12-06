@@ -284,3 +284,21 @@ test "correlate_regression_with_mbti links compiler errors and test failures to 
   assert_true(html.contains("Suspected Root-Cause Correlation (1)"))
   assert_true(html.contains("Upstream API Breaking Changes (2)"))
 }
+
+///|
+test "mbti comparison preserves meaningful spaces in string constants" {
+  let left = "package \"demo/api\"\npub const MESSAGE : String = \"a  b\"\n"
+  let right = "package \"demo/api\"\npub const MESSAGE : String = \"a b\"\n"
+  let result = @downstream-regression.diff_mbti(left, right)
+  assert_eq(result.breaking_count, 1)
+  assert_eq(result.changes[0].symbol, "MESSAGE")
+}
+
+///|
+test "mbti comparison detects type changes in single-line members" {
+  let left = "package \"demo/api\"\npub(all) struct Item { value : Int }\n"
+  let right = "package \"demo/api\"\npub(all) struct Item { value : String }\n"
+  let result = @downstream-regression.diff_mbti(left, right)
+  assert_false(result.compatible)
+  assert_true(result.changes.any(change => change.category == "member"))
+}

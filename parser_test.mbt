@@ -37,7 +37,7 @@ test "parse_test_counts rejects inconsistent or duplicate fields" {
 }
 
 ///|
-test "parse_failure_records extracts package, file without line, test name, and message" {
+test "parse_failure_records extracts package, source location, test name, and message" {
   let log = "[moonbitlang/moonback] test C:/src/server_test.mbt:142 (\"idle connection close\") failed: TaskCancelled: socket closed\r\n" +
     "\u{1b}[31m[moonbitlang/moonback/http] test pool_test.mbt:88 (\"reuse: keep-alive\") failed: timeout after 5000ms\u{1b}[0m\n" +
     "not a test failure line"
@@ -45,12 +45,14 @@ test "parse_failure_records extracts package, file without line, test name, and 
   assert_eq(parsed.length(), 2)
   assert_eq(
     parsed.get(
-      "moonbitlang/moonback / C:/src/server_test.mbt / idle connection close",
+      "moonbitlang/moonback / C:/src/server_test.mbt:142 / idle connection close",
     ),
     Some("TaskCancelled: socket closed"),
   )
   assert_eq(
-    parsed.get("moonbitlang/moonback/http / pool_test.mbt / reuse: keep-alive"),
+    parsed.get(
+      "moonbitlang/moonback/http / pool_test.mbt:88 / reuse: keep-alive",
+    ),
     Some("timeout after 5000ms"),
   )
 }
@@ -119,5 +121,63 @@ test "parse_tree helpers extract root, direct versions, full inventory, and diff
         candidate: ["moonbitlang/x@0.4.2"],
       },
     ],
+  )
+}
+
+///|
+test "failure parser keeps current anonymous ordinals, empty names, and repeated legacy headers" {
+  let log =
+    #|[moon/test] test probe.mbt:1 (#0) failed: anonymous
+    #|[moon/test] test probe.mbt:2 (#1) failed: empty name from current moon test
+    #|[moon/test] test probe.mbt:3 ("") failed: empty display name
+    #|[moon/test] test probe.mbt failed: legacy first
+    #|[moon/test] test probe.mbt failed: legacy second
+  let records = @downstream-regression.parse_failure_records(log)
+  assert_eq(records.length(), 5)
+  assert_eq(records.get("moon/test / probe.mbt:1 / #0"), Some("anonymous"))
+  assert_eq(
+    records.get("moon/test / probe.mbt:2 / #1"),
+    Some("empty name from current moon test"),
+  )
+  assert_eq(
+    records.get("moon/test / probe.mbt:3 / (anonymous)"),
+    Some("empty display name"),
+  )
+  assert_eq(
+    records.get("moon/test / probe.mbt / (anonymous) / occurrence 2"),
+    Some("legacy second"),
+  )
+}
+
+///|
+test "out-of-range summary counts do not wrap to a valid result" {
+  assert_eq(
+    @downstream-regression.parse_test_counts(
+      "Total tests: 4294967297, passed: 1, failed: 0.",
+    ),
+    None,
+  )
+}
+
+///|
+test "inventory excludes incidental tree-like text and deduplicates repeated edges" {
+  let tree =
+    #|test/root@1.0.0 (local C:/root):
+    #|├─ a/b -> a/b@1.0.0
+    #|│  └─ c/d -> c/d@1.0.0
+    #|└─ c/d -> c/d@1.0.0 (*)
+    #|A warning with └─ fake/dep -> fake/dep@1.0.0
+  let inventory = @downstream-regression.parse_dependency_inventory(tree)
+  assert_eq(inventory.length(), 2)
+  assert_eq(inventory.get("c/d"), Some(["c/d@1.0.0"]))
+}
+
+///|
+test "an invalid final summary cannot reuse a passing earlier summary" {
+  assert_eq(
+    @downstream-regression.parse_test_counts(
+      "Total tests: 1, passed: 1, failed: 0.\nTotal tests: 2, passed: 1, failed: 0.",
+    ),
+    None,
   )
 }

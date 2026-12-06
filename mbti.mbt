@@ -97,8 +97,23 @@ fn mbti_lex_cmp(a : String, b : String) -> Int32 {
 fn normalize_sig_whitespace(text : String) -> String {
   let out = StringBuilder()
   let mut prev_space = false
+  let mut quoted = false
+  let mut escaped = false
   for ch in text.trim() {
-    if ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r' {
+    if quoted {
+      out.write_char(ch)
+      if escaped {
+        escaped = false
+      } else if ch == '\\' {
+        escaped = true
+      } else if ch == '"' {
+        quoted = false
+      }
+    } else if ch == '"' {
+      out.write_char(ch)
+      prev_space = false
+      quoted = true
+    } else if ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r' {
       if !prev_space {
         out.write_char(' ')
         prev_space = true
@@ -288,15 +303,22 @@ pub fn parse_mbti(text : String) -> MbtiInterface {
     match parse_type_header(raw_line) {
       Some((visibility, kind, name)) => {
         let members : Array[String] = []
-        if raw_line.contains("{") && !raw_line.contains("}") {
-          while i < total {
-            let field_line = lines[i].trim().to_owned()
-            i += 1
-            if field_line.has_prefix("}") {
-              break
+        if raw_line.split_once("{") is Some((_, body)) {
+          if body.split_once("}") is Some((inline_members, _)) {
+            let field = inline_members.trim()
+            if !field.is_empty() {
+              members.push(field.to_owned())
             }
-            if !field_line.is_empty() && !field_line.has_prefix("//") {
-              members.push(field_line)
+          } else {
+            while i < total {
+              let field_line = lines[i].trim().to_owned()
+              i += 1
+              if field_line.has_prefix("}") {
+                break
+              }
+              if !field_line.is_empty() && !field_line.has_prefix("//") {
+                members.push(field_line)
+              }
             }
           }
         }

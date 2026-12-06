@@ -55,6 +55,14 @@ pub fn is_comparable(trial : Trial) -> Bool {
   match trial.counts {
     None => false
     Some(counts) =>
+      counts.total > 0 &&
+      counts.passed >= 0 &&
+      counts.failed >= 0 &&
+      counts.skipped >= 0 &&
+      counts.passed.to_int64() +
+      counts.failed.to_int64() +
+      counts.skipped.to_int64() ==
+      counts.total.to_int64() &&
       counts.failed == trial.failures.length() &&
       (counts.failed == 0) == (trial.exit_code == 0)
   }

@@ -24,33 +24,61 @@ pub fn strip_ansi(text : String) -> String {
 }
 
 ///|
-/// Extract failing test records keyed by `package / file / test_name`.
+/// Extract failed tests keyed by package, source location, and name or ordinal.
 pub fn parse_failure_records(log : String) -> Map[String, String] {
-  let clean = strip_ansi(log)
   let records : Map[String, String] = Map([])
-  for raw in clean.split("\n") {
+  let occurrences : Map[String, Int32] = Map([])
+  for raw in strip_ansi(log).split("\n") {
     let line = raw.trim()
-    guard line.has_prefix("[") else { continue }
-    guard line.find("] test ") is Some(package_end) else { continue }
-    guard line.find(" (\"") is Some(name_start) else { continue }
-    guard line.find("\") failed:") is Some(name_end) else { continue }
-    let file_start = package_end + 7
-    guard file_start <= name_start && name_start + 3 <= name_end else {
+    guard line.has_prefix("[") &&
+      line.split_once("] test ") is Some((pkg, body)) else {
       continue
     }
-    let file_and_line = line[file_start:name_start].to_owned()
-    let file = match file_and_line.rev_find(":") {
-      Some(pos) => file_and_line[:pos].to_owned()
-      None => file_and_line
+    let parsed = if body.split_once(" (\"") is Some((file, named)) &&
+      named.split_once("\") failed:") is Some((name, message)) {
+      Some(
+        (
+          file,
+          if name.is_empty() {
+            "(anonymous)"
+          } else {
+            name.to_owned()
+          },
+          message,
+        ),
+      )
+    } else if body.split_once(" (#") is Some((file, anonymous)) &&
+      anonymous.split_once(") failed:") is Some((ord, message)) &&
+      !ord.is_empty() &&
+      ord.iter().all(ch => ch >= '0' && ch <= '9') {
+      Some((file, "#\{ord}", message))
+    } else if body.split_once(" failed:") is Some((file, message)) {
+      Some((file, "(anonymous)", message))
+    } else {
+      None
     }
-    let key = "\{line[1:package_end]} / \{file} / \{line[name_start + 3:name_end]}"
-    records[key] = line[name_end + 10:].trim().to_owned()
+    guard parsed is Some((file, name, message)) && !file.is_empty() else {
+      continue
+    }
+    let key = "\{pkg[1:]} / \{file} / \{name}"
+    let occurrence = occurrences.get(key).unwrap_or(0) + 1
+    occurrences[key] = occurrence
+    if occurrence == 1 && !records.contains(key) {
+      records[key] = message.trim().to_owned()
+    } else {
+      // Older log formats may lack a line number or test ordinal.
+      let mut suffix = occurrence
+      while records.contains("\{key} / occurrence \{suffix}") {
+        suffix += 1
+      }
+      records["\{key} / occurrence \{suffix}"] = message.trim().to_owned()
+    }
   }
   records
 }
 
 ///|
-/// Parse the final valid `Total tests:` summary line from a `moon test` log.
+/// Parse the final `Total tests:` summary line from a `moon test` log.
 pub fn parse_test_counts(log : String) -> TestCounts? {
   let clean = strip_ansi(log)
   let mut summary = None
@@ -70,7 +98,20 @@ fn parse_counts_line(line : StringView) -> TestCounts? raise {
     guard field.split_once(":") is Some((key, value)) else { return None }
     let name = key.trim().to_owned()
     guard !counts.contains(name) else { return None }
-    counts[name] = @string.parse_int(value.trim().trim_end(chars="."))
+    let digits = value.trim().trim_end(chars=".")
+    guard !digits.is_empty() && digits.iter().all(ch => ch >= '0' && ch <= '9') else {
+      return None
+    }
+    let parsed = @string.parse_int(digits)
+    let canonical = digits.trim_start(chars="0")
+    guard (if canonical.is_empty() {
+      parsed == 0
+    } else {
+      canonical == parsed.to_string()[:]
+    }) else {
+      return None
+    }
+    counts[name] = parsed
   }
   guard counts.get("Total tests") is Some(total) else { return None }
   guard counts.get("passed") is Some(passed) else { return None }
@@ -87,19 +128,23 @@ fn parse_counts_line(line : StringView) -> TestCounts? raise {
 }
 
 ///|
+fn is_compiler_error_header(line : StringView) -> Bool {
+  guard line.has_prefix("Error: [") &&
+    line[8:].split_once("]") is Some((code, _)) else {
+    return false
+  }
+  code.length() == 4 && code.iter().all(ch => ch >= '0' && ch <= '9')
+}
+
+///|
 /// Extract MoonBit compiler diagnostic headers such as `Error: [4021]`.
 pub fn parse_compiler_errors(log : String) -> Array[String] {
-  let clean = strip_ansi(log)
   let errors : Array[String] = []
-  for raw in clean.split("\n") {
+  for raw in strip_ansi(log).split("\n") {
     let line = raw.trim()
-    guard line.has_prefix("Error: [") else { continue }
-    guard line[8:].split_once("]") is Some((code, _)) else { continue }
-    guard code.length() == 4 &&
-      code.to_owned().iter().all(ch => ch >= '0' && ch <= '9') else {
-      continue
+    if is_compiler_error_header(line) {
+      errors.push(line.to_owned())
     }
-    errors.push(line.to_owned())
   }
   errors
 }
@@ -159,14 +204,19 @@ pub fn parse_dependency_inventory(tree : String) -> Map[String, Array[String]] {
           None => continue
         }
     }
+    guard line[:edge_start].iter().all(ch => ch == ' ' || ch == '│') else {
+      continue
+    }
     let edge = line[edge_start + 3:]
     guard edge.split_once(" -> ") is Some((requested, destination)) else {
       continue
     }
     let name = requested.trim().to_owned()
+    let destination = destination.trim()
+    let destination = destination.strip_suffix(" (*)").unwrap_or(destination)
     let resolved = match destination.split_once(" (local ") {
       Some((coordinate, _)) => "\{coordinate} (local)"
-      None => destination.trim().to_owned()
+      None => destination.to_owned()
     }
     let versions = match all.get(name) {
       Some(values) => values

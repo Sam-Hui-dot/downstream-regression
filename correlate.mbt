@@ -140,14 +140,18 @@ fn extract_compiler_error_blocks(log : String) -> Array[(String, String)] {
   let mut i = 0
   while i < total {
     let line = lines[i].trim().to_owned()
-    if line.contains("Error: [") {
+    if is_compiler_error_header(line[:]) {
       let buf = StringBuilder()
       buf.write_string(line)
       let mut summary = line
-      let limit = if i + 10 < total { i + 10 } else { total }
-      for j in (i + 1)..<limit {
+      for j in (i + 1)..<total {
         let next_line = lines[j].trim().to_owned()
-        if next_line.contains("Error: [") {
+        if next_line.has_prefix("Error:") ||
+          next_line.has_prefix("Warning:") ||
+          next_line.has_prefix("Total tests:") ||
+          next_line.contains("] test ") ||
+          next_line.has_prefix("───") ||
+          next_line.is_empty() {
           break
         }
         if !next_line.is_empty() {

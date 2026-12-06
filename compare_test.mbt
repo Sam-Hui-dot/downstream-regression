@@ -227,3 +227,74 @@ test "extract_out_option rejects missing value or duplicate flags" {
     _ => fail("duplicate --out must fail")
   }
 }
+
+///|
+test "a new same-name failure and a new anonymous failure remain comparable" {
+  let base_log =
+    #|[demo] test probe.mbt:10 ("repeat") failed: original
+    #|Total tests: 3, passed: 2, failed: 1.
+  let run_log =
+    #|[demo] test probe.mbt:20 ("repeat") failed: new
+    #|[demo] test probe.mbt:30 (#2) failed: anonymous
+    #|[demo] test probe.mbt:10 ("repeat") failed: original
+    #|Total tests: 3, passed: 0, failed: 3.
+  let base = make_trial(
+    "dep@0.1.0",
+    1,
+    @downstream-regression.parse_test_counts(base_log),
+    failures=@downstream-regression.parse_failure_records(base_log),
+  )
+  let run = make_trial(
+    "dep@0.2.0",
+    1,
+    @downstream-regression.parse_test_counts(run_log),
+    failures=@downstream-regression.parse_failure_records(run_log),
+  )
+  let result = @downstream-regression.compare_trials(
+    base, run, "dep", "wasm", "",
+  )
+  assert_eq(result.status, "new_test_failure")
+  assert_eq(result.new_failures.length(), 2)
+  assert_eq(
+    result.new_failures.get("demo / probe.mbt:20 / repeat"),
+    Some("new"),
+  )
+  assert_eq(
+    result.new_failures.get("demo / probe.mbt:30 / #2"),
+    Some("anonymous"),
+  )
+}
+
+///|
+test "inconsistent counts from directly constructed trials are inconclusive" {
+  let bad = make_trial(
+    "dep@0.1.0",
+    0,
+    Some({ total: 2, passed: 1, failed: 0, skipped: 0, }),
+  )
+  assert_false(@downstream-regression.is_comparable(bad))
+}
+
+///|
+test "compiler hints exclude following warnings and test output" {
+  let pass = make_trial(
+    "dep@0.1.0",
+    0,
+    Some({ total: 1, passed: 1, failed: 0, skipped: 0, }),
+  )
+  let broken = make_trial("dep@0.2.0", 1, None, compiler_errors=[
+    "Error: [4021]",
+  ])
+  let comparison = @downstream-regression.compare_trials(
+    pass, broken, "dep", "wasm", "",
+  )
+  let diff = @downstream-regression.diff_mbti("pub fn removed() -> Unit\n", "")
+  let log = "Error: [4021]\nThe value unrelated is unbound.\nWarning: [0001]\nThe value removed is unused.\n"
+  assert_true(
+    @downstream-regression.correlate_regression_with_mbti(
+      comparison,
+      [diff],
+      log,
+    ).is_empty(),
+  )
+}
